@@ -44,8 +44,9 @@ class TestDoctor(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             res = run_doctor(REPO_ROOT, home_dir=Path(tmp))
             self.assertTrue(res["ok"], f"Real repo failed doctor: {res['errors']}")
+            self.assertEqual(res["warnings"], [], f"Real repo had doctor warnings: {res['warnings']}")
             inv_check = next(c for c in res["checks"] if c["check"] == "skills_inventory")
-            self.assertEqual(inv_check["count"], 12)
+            self.assertEqual(inv_check["count"], 13)
 
     def test_detects_over_budget_rules_and_missing_precedence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -112,6 +113,27 @@ class TestDoctor(unittest.TestCase):
             self.assertEqual(len(routing_msgs), 2)
             self.assertTrue(any("missing-skill" in m for m in routing_msgs))
             self.assertTrue(any("beta" in m for m in routing_msgs))
+
+            # Language packs (`lang-*`) are project-scoped and do not warn when omitted from global routing table
+            lang_dir = repo / "skills" / "lang-python"
+            lang_dir.mkdir(parents=True)
+            (lang_dir / "SKILL.md").write_text(
+                "---\nname: lang-python\ndescription: Python pack\nmetadata:\n  invocation: model\n---\n\nbody\n",
+                encoding="utf-8",
+            )
+            (repo / "rules" / "AGENTS.md").write_text(
+                "# Rules\n\n"
+                "冲突裁决：用户当轮指令 > 项目级 AGENTS.md > 全局规则。\n\n"
+                "| Stage | Skill | Tier |\n"
+                "| :--- | :--- | :--- |\n"
+                "| Alpha | `alpha` | `user` |\n"
+                "| Beta | `beta` | `model` |\n"
+                "| Gamma | `gamma` | `user` |\n",
+                encoding="utf-8",
+            )
+            res2 = run_doctor(repo, home_dir=tmp_path / "home")
+            self.assertTrue(res2["ok"])
+            self.assertEqual(res2["warnings"], [])
 
     def test_cli_doctor_json_exit_codes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

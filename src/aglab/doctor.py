@@ -279,7 +279,7 @@ def run_doctor(
                 )
         if routed_entries:
             for existing_skill in skill_names:
-                if existing_skill not in routed_map:
+                if existing_skill not in routed_map and not existing_skill.startswith("lang-"):
                     warnings.append(
                         {
                             "check": "routing_table",

@@ -59,6 +59,8 @@ def _print_human(result: Dict[str, Any]) -> None:
     if cmd == "init":
         mode = "DRY-RUN" if result.get("dry_run") else "APPLIED"
         print(f"[aglab init] {mode} -> {result['project_dir']}")
+        if result.get("detected_languages"):
+            print(f"  languages: {', '.join(result['detected_languages'])}")
         for t in result.get("templates", []):
             print(f"  {t['action']:16s} template {t['relpath']}")
         for s in result.get("skills", []):
@@ -66,6 +68,10 @@ def _print_human(result: Dict[str, Any]) -> None:
             print(f"  {s['action']:16s} skill    {s['name']}{flag}")
         if result.get("lockfile"):
             print(f"  lockfile: {result['lockfile']}")
+        if result.get("recommendations"):
+            print("\nRecommendations:")
+            for rec in result["recommendations"]:
+                print(f"  - [{rec['kind']}:{rec['missing']}] {rec['message']}")
         return
 
     if cmd == "project diff":
@@ -159,6 +165,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="none",
         help="Skills to pin into .agents/skills/ ('none', 'all', or comma-separated names).",
     )
+    p_init.add_argument(
+        "--lang",
+        type=str,
+        default=None,
+        help="Language pack(s) to pin into .agents/skills/ (e.g., 'python' pins 'lang-python').",
+    )
     p_init.add_argument("--dry-run", action="store_true", help="Preview changes without writing.")
     p_init.add_argument("--force", action="store_true", help="Back up and overwrite conflicting existing files.")
     p_init.add_argument("--json", action="store_true", help="Emit structured JSON output.")
@@ -221,6 +233,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 repo_root,
                 args.project_dir,
                 skills_spec=args.skills,
+                lang_spec=args.lang,
                 dry_run=args.dry_run,
                 force=args.force,
                 home_dir=home_dir,

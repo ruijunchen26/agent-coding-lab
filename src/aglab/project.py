@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import shutil
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .config import default_backup_root, discover_skills, get_source_commit
 from .snapshot import (
@@ -22,6 +23,36 @@ from .snapshot import (
 
 LOCKFILE_RELPATH = Path(".agents/aglab.lock.json")
 PROJECT_SKILLS_RELPATH = Path(".agents/skills")
+_IGNORED_SCAN_DIRS = {
+    ".git",
+    ".agents",
+    ".venv",
+    "venv",
+    "env",
+    "__pycache__",
+    "node_modules",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".pytest_cache",
+    "dist",
+    "build",
+}
+_PYTHON_MARKER_FILES = (
+    "pyproject.toml",
+    "requirements.txt",
+    "requirements-dev.txt",
+    "setup.py",
+    "setup.cfg",
+    "Pipfile",
+    "poetry.lock",
+    "uv.lock",
+)
+_PYTHON_LINTER_FILES = ("ruff.toml", ".ruff.toml", ".flake8", ".pylintrc")
+_PYTHON_TYPECHECK_FILES = ("pyrightconfig.json", "mypy.ini", ".mypy.ini")
+_PYPROJECT_LINTER_RE = re.compile(r"^\s*\[tool\.(?:ruff|flake8|pylint)(?:\.|\])", re.MULTILINE)
+_PYPROJECT_TYPECHECK_RE = re.compile(r"^\s*\[tool\.(?:pyright|basedpyright|mypy)(?:\.|\])", re.MULTILINE)
+_INI_LINTER_RE = re.compile(r"^\s*\[(?:flake8|ruff|pylint)\]", re.MULTILINE)
+_INI_TYPECHECK_RE = re.compile(r"^\s*\[mypy(?:\]|:)", re.MULTILINE)
 
 
 def _parse_skills_spec(repo_root: Path, skills_spec: Optional[str]) -> List[str]:
@@ -36,6 +67,133 @@ def _parse_skills_spec(repo_root: Path, skills_spec: Optional[str]) -> List[str]
     if missing:
         raise ValueError(f"Unknown skill(s): {', '.join(missing)}. Available: {', '.join(available)}")
     return sorted(set(requested))
+
+
+def _parse_lang_spec(repo_root: Path, lang_spec: Optional[str]) -> List[str]:
+    if not lang_spec or not lang_spec.strip():
+        return []
+    available = discover_skills(repo_root)
+    available_langs = sorted(s[len("lang-") :] for s in available if s.startswith("lang-"))
+    requested: List[str] = []
+    for raw_item in lang_spec.split(","):
+        item = raw_item.strip().lower()
+        if not item:
+            continue
+        if item.startswith("lang-"):
+            item = item[len("lang-") :]
+        skill_name = f"lang-{item}"
+        if skill_name not in available:
+            avail_text = ", ".join(available_langs) if available_langs else "none"
+            raise ValueError(
+                f"Unknown language '{item}' (missing skill '{skill_name}'). Available languages: {avail_text}"
+            )
+        requested.append(item)
+    return sorted(set(requested))
+
+
+def _has_files_with_suffix(root: Path, suffixes: Tuple[str, ...], max_depth: int = 2) -> bool:
+    if not root.is_dir():
+        return False
+    stack: List[Tuple[Path, int]] = [(root, 0)]
+    while stack:
+        current, depth = stack.pop()
+        try:
+            entries = list(current.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.is_file() and entry.suffix.lower() in suffixes:
+                return True
+            if depth < max_depth and entry.is_dir() and not entry.is_symlink():
+                if entry.name not in _IGNORED_SCAN_DIRS:
+                    stack.append((entry, depth + 1))
+    return False
+
+
+def _read_text_safe(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+
+def _inspect_python_guardrails(project_dir: Path) -> Dict[str, bool]:
+    pyproject_text = _read_text_safe(project_dir / "pyproject.toml")
+    cfg_text = "\n".join(
+        _read_text_safe(project_dir / name) for name in ("setup.cfg", "tox.ini")
+    )
+    has_linter = (
+        any((project_dir / name).is_file() for name in _PYTHON_LINTER_FILES)
+        or bool(_PYPROJECT_LINTER_RE.search(pyproject_text))
+        or bool(_INI_LINTER_RE.search(cfg_text))
+    )
+    has_typecheck = (
+        any((project_dir / name).is_file() for name in _PYTHON_TYPECHECK_FILES)
+        or bool(_PYPROJECT_TYPECHECK_RE.search(pyproject_text))
+        or bool(_INI_TYPECHECK_RE.search(cfg_text))
+    )
+    return {"linter": has_linter, "typecheck": has_typecheck}
+
+
+def _detect_languages_and_recommendations(
+    repo_root: Path,
+    project_dir: Path,
+    *,
+    requested_langs: List[str],
+    pinned_skills: List[str],
+    recorded_skills: Dict[str, Any],
+) -> Tuple[List[str], List[Dict[str, str]]]:
+    detected_languages: List[str] = list(requested_langs)
+    is_python = (
+        "python" in detected_languages
+        or any((project_dir / name).is_file() for name in _PYTHON_MARKER_FILES)
+        or _has_files_with_suffix(project_dir, (".py",), max_depth=2)
+    )
+    if is_python and "python" not in detected_languages:
+        detected_languages.append("python")
+    detected_languages = sorted(set(detected_languages))
+
+    available_skills = set(discover_skills(repo_root))
+    effective_pinned = set(pinned_skills) | set(recorded_skills)
+    recommendations: List[Dict[str, str]] = []
+
+    if "python" in detected_languages:
+        guardrails = _inspect_python_guardrails(project_dir)
+        if not guardrails["linter"]:
+            recommendations.append(
+                {
+                    "kind": "guardrail",
+                    "language": "python",
+                    "missing": "linter",
+                    "message": "Python linter not configured (e.g., ruff). Add [tool.ruff] to pyproject.toml or ruff.toml.",
+                }
+            )
+        if not guardrails["typecheck"]:
+            recommendations.append(
+                {
+                    "kind": "guardrail",
+                    "language": "python",
+                    "missing": "typecheck",
+                    "message": "Python typecheck not configured (e.g., pyright or mypy). Add [tool.pyright] / pyrightconfig.json or [tool.mypy].",
+                }
+            )
+        if (
+            "lang-python" in available_skills
+            and "lang-python" not in effective_pinned
+            and not (project_dir / PROJECT_SKILLS_RELPATH / "lang-python" / "SKILL.md").is_file()
+        ):
+            recommendations.append(
+                {
+                    "kind": "skill",
+                    "language": "python",
+                    "missing": "lang-python",
+                    "message": "Python project detected without pinned 'lang-python' skill. Re-run with --lang python (or --skills lang-python) to pin Python guardrails.",
+                }
+            )
+
+    return detected_languages, recommendations
 
 
 def _ensure_backup_dir(backup_root: Path, session_ref: List[Optional[Path]]) -> Path:
@@ -57,6 +215,7 @@ def init_project(
     project_dir: Path,
     *,
     skills_spec: str = "none",
+    lang_spec: Optional[str] = None,
     dry_run: bool = False,
     force: bool = False,
     home_dir: Optional[Path] = None,
@@ -67,7 +226,10 @@ def init_project(
     if not template_root.is_dir():
         raise FileNotFoundError(f"Project template directory missing: {template_root}")
 
-    pinned_skills = _parse_skills_spec(repo_root, skills_spec)
+    requested_langs = _parse_lang_spec(repo_root, lang_spec)
+    pinned_skills = sorted(
+        set(_parse_skills_spec(repo_root, skills_spec)) | {f"lang-{lang}" for lang in requested_langs}
+    )
     source_commit = get_source_commit(repo_root)
     b_root = (backup_root or default_backup_root(home_dir=home_dir)).expanduser().resolve()
     session_backup_ref: List[Optional[Path]] = [None]
@@ -178,6 +340,14 @@ def init_project(
             },
         )
 
+    detected_languages, recommendations = _detect_languages_and_recommendations(
+        repo_root,
+        target_project,
+        requested_langs=requested_langs,
+        pinned_skills=pinned_skills,
+        recorded_skills=new_lock_skills,
+    )
+
     return {
         "ok": len(conflicts) == 0,
         "command": "init",
@@ -188,6 +358,8 @@ def init_project(
         "source_commit": source_commit,
         "lockfile": str(lock_path) if (pinned_skills or existing_lock) else None,
         "backup_dir": str(session_backup_ref[0]) if session_backup_ref[0] else None,
+        "detected_languages": detected_languages,
+        "recommendations": recommendations,
         "templates": template_actions,
         "skills": skill_actions,
         "conflicts": conflicts,

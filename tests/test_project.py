@@ -32,7 +32,7 @@ def _make_sample_repo(base: Path) -> Path:
     (tpl / "docs" / "specs" / "_template" / "spec.md").write_text("# Spec\n", encoding="utf-8")
     (tpl / "docs" / "handoffs" / ".gitkeep").write_text("", encoding="utf-8")
 
-    for name in ("tdd", "code-review"):
+    for name in ("tdd", "code-review", "lang-python"):
         sdir = repo / "skills" / name
         sdir.mkdir(parents=True)
         (sdir / "SKILL.md").write_text(f"# {name} v1\n", encoding="utf-8")
@@ -130,6 +130,118 @@ class TestProjectIsolation(unittest.TestCase):
             diff_data = json.loads(buf2.getvalue())
             self.assertTrue(diff_data["pinned"])
             self.assertEqual(diff_data["skills"][0]["status"], "up-to-date")
+
+    def test_init_detects_python_missing_guardrails_in_json_and_human_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = _make_sample_repo(tmp_path)
+            home = tmp_path / "home"
+            proj = tmp_path / "py-bare"
+            (proj / "src").mkdir(parents=True)
+            (proj / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
+
+            # Without --lang: preserves existing behavior (no lockfile), reports all 3 recommendations
+            buf_json = io.StringIO()
+            with contextlib.redirect_stdout(buf_json):
+                rc = cli_main(["--repo", str(repo), "--home", str(home), "init", str(proj), "--json"])
+            self.assertEqual(rc, 0)
+            data = json.loads(buf_json.getvalue())
+            self.assertTrue(data["ok"])
+            self.assertIsNone(data["lockfile"])
+            self.assertEqual(data["detected_languages"], ["python"])
+            missing = {(r["kind"], r["missing"]) for r in data["recommendations"]}
+            self.assertEqual(
+                missing,
+                {
+                    ("guardrail", "linter"),
+                    ("guardrail", "typecheck"),
+                    ("skill", "lang-python"),
+                },
+            )
+
+            # Human terminal output prints Recommendations section clearly
+            buf_human = io.StringIO()
+            with contextlib.redirect_stdout(buf_human):
+                rc2 = cli_main(["--repo", str(repo), "--home", str(home), "init", str(proj), "--dry-run"])
+            self.assertEqual(rc2, 0)
+            human_out = buf_human.getvalue()
+            self.assertIn("languages: python", human_out)
+            self.assertIn("Recommendations:", human_out)
+            self.assertIn("guardrail:linter", human_out)
+            self.assertIn("guardrail:typecheck", human_out)
+            self.assertIn("skill:lang-python", human_out)
+
+    def test_init_with_lang_pins_skill_on_empty_dir_and_clears_when_configured(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = _make_sample_repo(tmp_path)
+            home = tmp_path / "home"
+            proj = tmp_path / "new-py-service"
+            proj.mkdir()
+
+            # Empty directory + --lang python pins lang-python and warns on missing ruff/pyright
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli_main(
+                    [
+                        "--repo",
+                        str(repo),
+                        "--home",
+                        str(home),
+                        "init",
+                        str(proj),
+                        "--lang",
+                        "python",
+                        "--skills",
+                        "tdd",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            data = json.loads(buf.getvalue())
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["detected_languages"], ["python"])
+            self.assertTrue((proj / ".agents" / "skills" / "lang-python" / "SKILL.md").is_file())
+            self.assertTrue((proj / ".agents" / "skills" / "tdd" / "SKILL.md").is_file())
+            self.assertTrue((proj / ".agents" / "aglab.lock.json").is_file())
+            missing = {(r["kind"], r["missing"]) for r in data["recommendations"]}
+            self.assertEqual(missing, {("guardrail", "linter"), ("guardrail", "typecheck")})
+
+            # Adding pyproject.toml with [tool.ruff] + [tool.pyright] clears all recommendations
+            (proj / "pyproject.toml").write_text(
+                "[tool.ruff]\nline-length = 100\n\n[tool.pyright]\ntypeCheckingMode = 'standard'\n",
+                encoding="utf-8",
+            )
+            res2 = init_project(repo, proj, lang_spec="python", home_dir=home)
+            self.assertTrue(res2["ok"])
+            self.assertEqual(res2["recommendations"], [])
+            self.assertEqual(res2["skills"][0]["action"], "UNCHANGED")
+
+            # Standalone ruff.toml + mypy.ini also satisfies detection
+            proj2 = tmp_path / "py-mypy"
+            proj2.mkdir()
+            (proj2 / "ruff.toml").write_text("line-length = 100\n", encoding="utf-8")
+            (proj2 / "mypy.ini").write_text("[mypy]\nstrict = True\n", encoding="utf-8")
+            res3 = init_project(repo, proj2, lang_spec="python", home_dir=home)
+            self.assertEqual(res3["recommendations"], [])
+
+    def test_init_rejects_unknown_lang(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = _make_sample_repo(tmp_path)
+            home = tmp_path / "home"
+            proj = tmp_path / "app"
+            proj.mkdir()
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli_main(
+                    ["--repo", str(repo), "--home", str(home), "init", str(proj), "--lang", "unknownlang", "--json"]
+                )
+            self.assertEqual(rc, 1)
+            err = json.loads(buf.getvalue())
+            self.assertFalse(err["ok"])
+            self.assertIn("lang-unknownlang", err["error"])
 
 
 if __name__ == "__main__":

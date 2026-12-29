@@ -18,6 +18,7 @@ Compress aligned intent into a single verifiable contract at `docs/specs/<slug>/
 
 - **No secondary interview**: requirements interrogation belongs to a prior alignment interview (`grill-me`). Do not launch a long Q&A loop here.
 - **Pre-write confirmation (only if prior alignment was skipped)**: restate understanding in 3–5 lines covering Goal, **Minimal Diff surface**, Out of Scope, and Verification method. Wait for confirmation before writing `spec.md`.
+- **Minimal Diff vs. phase completeness**: Minimal Diff means not modifying unrelated modules and avoiding over-engineering—it does **not** mean prematurely shrinking a phase `spec.md` down to a single slice. A single-phase `spec.md` should cover the complete deliverable boundary for that phase; single-session vertical splitting belongs to `slice-spec`.
 - **Read project vocabulary first**: consult `GLOSSARY.md` and `docs/features/INDEX.md` if present so names match the codebase.
 
 ## Choose Spec Mode
