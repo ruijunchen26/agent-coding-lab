@@ -17,7 +17,7 @@
 - 高频重复验证路径优先封装为支持 `--dry-run` 与 `--json` 的薄 CLI，用工具替代人工猜测。
 
 ## 4. 上下文卫生（事件触发 + 轻提示）
-- 大范围代码检索、多文件扫描与双轴审查优先派子 Agent 隔离噪声，保持主会话干净。
+- 大范围代码检索、多文件扫描与多轴审查优先派子 Agent 隔离噪声，保持主会话干净。
 - 每完成一个垂直切片、切换开发阶段、或经历多轮报错排障后，用 1 句话提示用户可运行 `handoff` 开启新会话继续，不靠反复 compact 硬撑。
 
 ## 5. 去废话（No-Prose）
@@ -38,6 +38,6 @@
 | 接缝驱动 Red → Green | `tdd` | `model` |
 | 疑难 Bug / 性能排障 | `diagnosing-bugs` | `model` |
 | 实跑证据验收 | `verify-evidence` | `model` |
-| 双轴并行代码审查 | `code-review` | `user` |
+| 多轴并行代码审查 | `code-review` | `user` |
 | 证据与风险驱动 PR | `pr` | `model` |
 | 实战复盘与规则反哺 | `retro-learn` | `user` |
